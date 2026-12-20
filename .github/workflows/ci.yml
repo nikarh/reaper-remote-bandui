@@ -20,24 +20,34 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
-          cache: npm
+          persist-credentials: false
+      # Node.js and syft at the versions of mise.toml, as the Release workflow builds.
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
       - run: npm run check
       - run: npm run tsc
       # Every action pinned to a commit and allowed (.github/allowed-actions.txt).
       - run: scripts/check-actions.sh
       - run: npm run build
-      - run: mv dist/index.html remote-bandui.html
+      - name: Lay out the release files, with the SBOM of the UI
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp dist/index.html release/remote-bandui.html
+          cp "Mother Project.RPP" LICENSE release/
+          # As the Release workflow does: the packages the page is bundled from.
+          SYFT_CHECK_FOR_APP_UPDATE=false syft scan -q file:package-lock.json \
+            --override-default-catalogers javascript-lock-cataloger \
+            --source-name reaper-remote-bandui --source-version "0.0.0-$GITHUB_SHA" \
+            -o spdx-json=release/remote-bandui.html.spdx.json
+          jq -e 'any(.packages[]; .name == "solid-js")' release/remote-bandui.html.spdx.json > /dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
-          path: |
-            remote-bandui.html
-            Mother Project.RPP
-            LICENSE
+          path: release
 
   e2e:
     name: e2e tests

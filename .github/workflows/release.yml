@@ -1,7 +1,16 @@
 name: Release
 
-# Tags the current main with the next version and publishes the built UI as a GitHub release.
-
+# Tags the current main with the next version and publishes the built UI as a GitHub release: remote-bandui.html, its
+# SBOM (remote-bandui.html.spdx.json), `Mother Project.RPP` and LICENSE, with SHA256SUMS and its GPG signature
+# (SHA256SUMS.asc), and a signed provenance attestation of each file and an SBOM attestation of the UI.
+#
+# Each job holds one thing at most, so that the tools the build runs (npm and the packages it installs, syft) never
+# meet a credential, and the credentials never meet each other:
+#
+# - build: npm and syft, with a read-only token and no secrets. Builds only the tip of main, and picks the next tag.
+# - attest: GitHub's OIDC token for the attestations, running only actions/attest.
+# - sign: the GPG key and no token at all, running only coreutils and gpg (scripts/sign-release.sh).
+# - upload: contents: write, running only gh: tags the built commit and creates the release with the files.
 on:
   workflow_dispatch:
     inputs:
@@ -21,36 +30,161 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Release
+  build:
+    name: Build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run check
-      - run: npm run tsc
-      - run: npm run build
-      - run: mv dist/index.html dist/remote-bandui.html
-      - name: Release
+          # The tags, for the last version.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Next version
+        id: version
         env:
-          GH_TOKEN: ${{ github.token }}
           BUMP: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          last=$(gh release view --json tagName --jq .tagName 2>/dev/null || echo v0.0.0)
+          # Only what went through main's checks is ever released and signed.
+          if [[ $GITHUB_REF != refs/heads/main ]]; then
+            echo "::error::Releases are made from main, not $GITHUB_REF"
+            exit 1
+          fi
+          commit=$(git rev-parse HEAD)
+          last=$(git tag --list 'v*.*.*' --sort=-version:refname | head -n1)
+          last=${last:-v0.0.0}
           IFS=. read -r major minor patch <<<"${last#v}"
           case "$BUMP" in
             major) tag="v$((major + 1)).0.0" ;;
             minor) tag="v$major.$((minor + 1)).0" ;;
             patch) tag="v$major.$minor.$((patch + 1))" ;;
+            *) echo "::error::Unknown version update $BUMP"; exit 1 ;;
           esac
-          echo "Releasing $tag (after $last)"
-          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes \
-            dist/remote-bandui.html "Mother Project.RPP" LICENSE
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "Releasing $tag (after $last) at $commit"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      # Node.js and syft at the versions of mise.toml.
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache_save: false
+      - run: npm ci
+      - run: npm run check
+      - run: npm run tsc
+      - run: npm run build
+      - name: Lay out the release files, with the SBOM of the UI
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp dist/index.html release/remote-bandui.html
+          cp "Mother Project.RPP" LICENSE release/
+          # The packages the page is bundled from: package-lock.json without the dev dependencies.
+          SYFT_CHECK_FOR_APP_UPDATE=false syft scan -q file:package-lock.json \
+            --override-default-catalogers javascript-lock-cataloger \
+            --source-name reaper-remote-bandui --source-version "${TAG#v}" \
+            -o spdx-json=release/remote-bandui.html.spdx.json
+          jq -e 'any(.packages[]; .name == "solid-js")' release/remote-bandui.html.spdx.json > /dev/null
+          ls -l release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+          retention-days: 1
+
+  # Signed with GitHub's Sigstore identity of this workflow: `gh attestation verify` checks a file was built here.
+  attest:
+    name: Attest
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Attest the provenance of the files
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*
+      - name: Attest the SBOM of remote-bandui.html
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/remote-bandui.html
+          sbom-path: release/remote-bandui.html.spdx.json
+
+  sign:
+    name: Sign
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      # The script from the commit being released, fetched without a token (the repository is public).
+      - name: Get the signing script
+        env:
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: >-
+          curl -fsSL -o "$RUNNER_TEMP/sign-release.sh"
+          "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$COMMIT/scripts/sign-release.sh"
+      - name: Sign
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          gpg --batch --import <<<"$GPG_PRIVATE_KEY"
+          bash "$RUNNER_TEMP/sign-release.sh" release signatures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: signatures
+          if-no-files-found: error
+          retention-days: 1
+
+  upload:
+    name: Upload
+    needs: [build, attest, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures
+          path: signatures
+      - name: Tag the commit and create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $COMMIT =~ ^[0-9a-f]{40}$ ]]
+          cp signatures/SHA256SUMS signatures/SHA256SUMS.asc release/
+          # Exactly the files that were signed, and nothing else.
+          (cd release && sha256sum --check --strict SHA256SUMS)
+          [[ $(find release -type f | wc -l) == $(($(wc -l < release/SHA256SUMS) + 2)) ]]
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
+          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes release/*

@@ -42,6 +42,33 @@ This repository contains
 
 ## Remote UI
 
+### Download
+
+Each [release](https://github.com/nikarh/reaper-remote-bandui/releases/latest) has the built page,
+`remote-bandui.html`, ready to copy into REAPER's web interface folder, and `Mother Project.RPP`.
+`SHA256SUMS.asc` signs the checksums of the files, so you can verify a download:
+
+```sh
+base=https://github.com/nikarh/reaper-remote-bandui/releases/latest/download
+curl -fL -O "$base/remote-bandui.html" -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.asc"
+curl -fL https://raw.githubusercontent.com/nikarh/reaper-remote-bandui/main/docs/signing-key.asc | gpg --import
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The signing key is "reaper-remote-bandui releases", `AB845BD96ADC6AA48CA9EBD26D5A3FAF4971E711`. Each file also has a
+[provenance attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) (which workflow
+built it, from which commit), and the page one of its SBOM, `remote-bandui.html.spdx.json` (the npm packages it is
+bundled from):
+
+```sh
+gh attestation verify remote-bandui.html --repo nikarh/reaper-remote-bandui
+gh attestation verify remote-bandui.html --repo nikarh/reaper-remote-bandui \
+  --predicate-type https://spdx.dev/Document/v2.3 --format json --jq '.[].verificationResult.statement.predicate'
+```
+
+How releases are made: [docs/releasing.md](docs/releasing.md).
+
 ### Building
 
 Clone the project, install the dependencies, and build it with an npm command.

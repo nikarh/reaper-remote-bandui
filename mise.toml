@@ -1,2 +1,4 @@
 [tools]
 node = "24"
+# The SBOM (SPDX) of the released page, from package-lock.json.
+syft = "1.57.2"
