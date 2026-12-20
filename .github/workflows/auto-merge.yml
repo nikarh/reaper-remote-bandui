@@ -1,6 +1,7 @@
 name: Auto-merge
 
 # Merges Dependabot's pull requests once every required check is green, so nobody has to.
+# Not its GitHub Actions updates: those wait for a review by hand.
 # Runs when CI finishes on a pull request, and every 6 hours in case a run was missed.
 
 on:
@@ -43,9 +44,12 @@ jobs:
           set -euo pipefail
 
           prs=$(gh pr list --state open --base main \
-            --json number,headRefOid,isDraft,mergeable,mergeStateStatus,author)
+            --json number,headRefOid,isDraft,mergeable,mergeStateStatus,author,headRefName)
 
-          jq -c '.[] | select(.isDraft | not) | select(.author.login == "app/dependabot")' <<<"$prs" | while IFS= read -r pr; do
+          # Not Dependabot's GitHub Actions updates: actions run with the workflows' write permissions, so they are merged
+          # by hand after a look.
+          jq -c '.[] | select(.isDraft | not) | select(.author.login == "app/dependabot")
+            | select(.headRefName | startswith("dependabot/github_actions/") | not)' <<<"$prs" | while IFS= read -r pr; do
             number=$(jq -r .number <<<"$pr")
             sha=$(jq -r .headRefOid <<<"$pr")
             mergeable=$(jq -r .mergeable <<<"$pr")
