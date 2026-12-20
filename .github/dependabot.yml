@@ -8,6 +8,9 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+    # A new action release waits a week before it's proposed: bad releases are usually pulled by then.
+    cooldown:
+      default-days: 7
   - package-ecosystem: "npm"
     directory: "/"
     rebase-strategy: "auto"
