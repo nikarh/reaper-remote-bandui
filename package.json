@@ -16,12 +16,12 @@
   "license": "MIT",
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/deep-equal": "^1.0.4",
     "@types/node": "^24.19.5",
     "tailwindcss": "^4.3.5",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite": "^8.4.4",
     "vite-plugin-singlefile": "^2.3.4",
     "vite-plugin-solid": "^2.11.17"
